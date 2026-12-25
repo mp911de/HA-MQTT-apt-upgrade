@@ -1,0 +1,25 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "description": "Adds an action that upgrades selected apt packages on hosts that run the apt-upgrade agent. There is nothing to configure."
+      }
+    }
+  },
+  "services": {
+    "upgrade": {
+      "name": "Upgrade packages",
+      "description": "Upgrades selected apt packages on hosts that run the apt-upgrade agent.",
+      "fields": {
+        "device_id": {
+          "name": "Hosts",
+          "description": "The hosts to upgrade packages on."
+        },
+        "packages": {
+          "name": "Packages",
+          "description": "The names of the packages to upgrade."
+        }
+      }
+    }
+  }
+}

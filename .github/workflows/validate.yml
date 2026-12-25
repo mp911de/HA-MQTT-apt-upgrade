@@ -1,0 +1,60 @@
+name: Validate
+
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "0 5 * * 1"
+
+permissions: {}
+
+jobs:
+  hassfest:
+    name: Hassfest
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: home-assistant/actions/hassfest@master
+
+  pytest:
+    name: Pytest
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - name: Install Home Assistant test package
+        run: pip install pytest-homeassistant-custom-component
+      - name: Install MQTT requirements
+        run: |
+          python - > requirements-mqtt.txt <<'PY'
+          import json
+          from pathlib import Path
+          import homeassistant.components as components
+
+          manifest = Path(components.__path__[0]) / "mqtt" / "manifest.json"
+          print(*json.loads(manifest.read_text())["requirements"], sep="\n")
+          PY
+          constraints=$(python -c "import homeassistant; print(homeassistant.__path__[0])")/package_constraints.txt
+          pip install -c "$constraints" -r requirements-mqtt.txt pytest-homeassistant-custom-component
+      - name: Run tests
+        run: pytest
+
+  agent:
+    name: Agent on Debian 13 Python
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: pip install pytest
+      - name: Run agent tests
+        run: pytest --noconftest -o asyncio_mode=strict tests/test_agent.py

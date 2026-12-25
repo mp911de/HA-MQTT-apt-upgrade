@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Package upgrade">
+  <title>Package upgrade</title>
+  <rect width="256" height="256" rx="56" fill="#0E8F7E"/>
+  <rect x="44" y="52" width="168" height="40" rx="10" fill="#fff"/>
+  <rect x="56" y="102" width="144" height="102" rx="12" fill="#fff"/>
+  <path d="M128 182V128M102 152l26-26 26 26" fill="none" stroke="#0E8F7E" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

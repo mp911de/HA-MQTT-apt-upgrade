@@ -1,0 +1,14 @@
+upgrade:
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          multiple: true
+          filter:
+            - integration: mqtt
+    packages:
+      required: true
+      selector:
+        text:
+          multiple: true

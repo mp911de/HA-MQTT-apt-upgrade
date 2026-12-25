@@ -1,0 +1,15 @@
+[Unit]
+Description=Publish apt upgrades to Home Assistant over MQTT
+Documentation=https://github.com/mp911de/HA-MQTT-apt-upgrade
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/local/lib/apt-upgrade-agent/apt_upgrade_agent.py
+Restart=always
+RestartSec=10
+RuntimeDirectory=apt-upgrade-agent
+RuntimeDirectoryPreserve=yes
+
+[Install]
+WantedBy=multi-user.target

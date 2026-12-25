@@ -24,13 +24,14 @@ DPKG_STATUS = Path("/var/lib/dpkg/status")
 REBOOT_REQUIRED = Path("/run/reboot-required")
 RUN_UNIT = "apt-upgrade-run"
 HA_STATUS_TOPIC = "homeassistant/status"
-ACTIONS = ("fetch", "upgrade", "full-upgrade")
+ACTIONS = ("fetch", "upgrade", "full-upgrade", "autoremove")
 ANNOUNCE = object()
 POLL_SECONDS = 1.0
 DOWNLOAD_SHARE = 0.25
 SUMMARY_LIMIT = 255
 PACKAGE_NAME = re.compile(r"[a-z0-9][a-z0-9+.-]+")
 INST_LINE = re.compile(r"^Inst (\S+) (?:\[\S+\] )?\((\S+)")
+REMV_LINE = re.compile(r"^Remv (\S+)")
 STATUS_LINE = re.compile(r"(dlstatus|pmstatus):.*?:(\d+(?:\.\d+)?):")
 STATUS_SHARES = {
     "dlstatus": (0.0, DOWNLOAD_SHARE),
@@ -93,16 +94,25 @@ def apt_env() -> dict[str, str]:
     return {**os.environ, **APT_ENV}
 
 
-def pending_upgrades(apt_get: str) -> dict[str, str]:
+def simulate(apt_get: str, action: str) -> list[str]:
     result = subprocess.run(
-        [apt_get, "-s", "-q", "upgrade"],
+        [apt_get, "-s", "-q", action],
         env=apt_env(),
         capture_output=True,
         text=True,
         check=True,
     )
-    matches = map(INST_LINE.match, result.stdout.splitlines())
+    return result.stdout.splitlines()
+
+
+def pending_upgrades(apt_get: str) -> dict[str, str]:
+    matches = map(INST_LINE.match, simulate(apt_get, "upgrade"))
     return {match[1]: match[2] for match in matches if match}
+
+
+def autoremovable(apt_get: str) -> list[str]:
+    matches = map(REMV_LINE.match, simulate(apt_get, "autoremove"))
+    return [match[1] for match in matches if match]
 
 
 def refresh_package_lists(apt_get: str) -> None:
@@ -110,12 +120,9 @@ def refresh_package_lists(apt_get: str) -> None:
 
 
 def upgrade_command(
-    apt_get: str, packages: list[str], status_fd: int, full: bool = False
+    apt_get: str, packages: list[str], status_fd: int, mode: str = "upgrade"
 ) -> list[str]:
-    if full:
-        action = ["full-upgrade"]
-    else:
-        action = ["install", "--only-upgrade", *packages] if packages else ["upgrade"]
+    action = ["install", "--only-upgrade", *packages] if packages else [mode]
     return [apt_get, *UPGRADE_OPTIONS, "-o", f"APT::Status-Fd={status_fd}", *action]
 
 
@@ -142,14 +149,14 @@ def read_progress(path: Path) -> dict[str, Any]:
 
 
 def run_upgrade(
-    apt_get: str, packages: list[str], progress_path: Path, full: bool = False
+    apt_get: str, packages: list[str], progress_path: Path, mode: str = "upgrade"
 ) -> int:
     read_fd, write_fd = os.pipe()
     percent = 0.0
     write_progress(progress_path, percent, None)
     try:
         process = subprocess.Popen(
-            upgrade_command(apt_get, packages, write_fd, full),
+            upgrade_command(apt_get, packages, write_fd, mode),
             env=apt_env(),
             pass_fds=[write_fd],
         )
@@ -166,7 +173,7 @@ def run_upgrade(
     return exit_code
 
 
-def launch_upgrade(packages: list[str], full: bool) -> None:
+def launch_upgrade(packages: list[str], mode: str) -> None:
     subprocess.run(
         [
             "systemd-run",
@@ -177,7 +184,8 @@ def launch_upgrade(packages: list[str], full: bool) -> None:
             sys.executable,
             str(Path(__file__).resolve()),
             "run",
-            *(["--full"] if full else []),
+            "--mode",
+            mode,
             *packages,
         ],
         check=True,
@@ -227,7 +235,7 @@ class Agent:
         publish: Publish,
         *,
         apt_get: str = "apt-get",
-        launch: Callable[[list[str], bool], None] = launch_upgrade,
+        launch: Callable[[list[str], str], None] = launch_upgrade,
         running: Callable[[], bool] = upgrade_running,
         progress_path: Path = PROGRESS_PATH,
         changed: Callable[[], datetime] = last_package_change,
@@ -244,6 +252,8 @@ class Agent:
         self._reboot_required = reboot_required
         self._base = f"apt-upgrade/{config.host}"
         self._packages: dict[str, str] = {}
+        self._autoremove: list[str] = []
+        self._label = "Upgrade"
         self._status = "upgrading" if running() else "idle"
         self._percent: float | None = None
         self._next_scan = 0.0
@@ -344,6 +354,7 @@ class Agent:
         return {
             "count": count,
             "packages": self._packages,
+            "autoremove": self._autoremove,
             "status": status,
             "last_upgrade": changed.isoformat(),
             "update": {
@@ -389,6 +400,7 @@ class Agent:
                 self._set_status("fetching")
                 refresh_package_lists(self._apt_get)
             self._packages = pending_upgrades(self._apt_get)
+            self._autoremove = autoremovable(self._apt_get)
         except (OSError, subprocess.CalledProcessError) as ex:
             _LOGGER.error("Scan failed: %s", ex)
             status = "failed"
@@ -405,16 +417,20 @@ class Agent:
         if action == "fetch":
             self.scan(refresh=True, status="idle")
             return
-        full = action == "full-upgrade"
-        target = "full upgrade" if full else " ".join(packages) or "all packages"
-        _LOGGER.info("Upgrade started: %s", target)
+        if action == "autoremove":
+            self._label = "Autoremove"
+            _LOGGER.info("Autoremove started: %s", " ".join(self._autoremove))
+        else:
+            self._label = "Upgrade"
+            target = "full upgrade" if action == "full-upgrade" else " ".join(packages) or "all packages"
+            _LOGGER.info("Upgrade started: %s", target)
         self._progress_path.unlink(missing_ok=True)
         self._percent = 0.0
         self._set_status("upgrading")
         try:
-            self._launch(packages, full)
+            self._launch(packages, action)
         except (OSError, subprocess.CalledProcessError) as ex:
-            _LOGGER.error("Upgrade did not start: %s", ex)
+            _LOGGER.error("%s did not start: %s", self._label, ex)
             self._finish("failed")
 
     def _poll_upgrade(self) -> None:
@@ -424,10 +440,10 @@ class Agent:
             if progress["exit_code"] is None:
                 progress["exit_code"] = -1
         if progress["exit_code"] == 0:
-            _LOGGER.info("Upgrade finished")
+            _LOGGER.info("%s finished", self._label)
             self._finish("idle")
         elif progress["exit_code"] is not None:
-            _LOGGER.error("Upgrade failed with exit code %s", progress["exit_code"])
+            _LOGGER.error("%s failed with exit code %s", self._label, progress["exit_code"])
             self._finish("failed")
         elif progress["percent"] != self._percent:
             self._percent = progress["percent"]
@@ -494,12 +510,12 @@ def main() -> int:
     parser.add_argument("--config", type=Path, default=CONFIG_PATH)
     commands = parser.add_subparsers(dest="command")
     run = commands.add_parser("run")
-    run.add_argument("--full", action="store_true")
+    run.add_argument("--mode", choices=ACTIONS[1:], default="upgrade")
     run.add_argument("packages", nargs="*")
     arguments = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     if arguments.command == "run":
-        return run_upgrade("apt-get", arguments.packages, PROGRESS_PATH, arguments.full)
+        return run_upgrade("apt-get", arguments.packages, PROGRESS_PATH, arguments.mode)
     serve(load_config(arguments.config))
     return 0
 

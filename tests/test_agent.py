@@ -39,7 +39,7 @@ class Host:
     def __init__(self, path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         self.path = path
         self.published: list[tuple[str, str, bool]] = []
-        self.launched: list[tuple[list[str], bool]] = []
+        self.launched: list[tuple[list[str], str]] = []
         self.running = False
         self.completes_upgrades = True
         self.progress_path = path / "run" / "progress.json"
@@ -62,10 +62,10 @@ class Host:
             reboot_required=self.reboot_required,
         )
 
-    def launch(self, packages: list[str], full: bool) -> None:
-        self.launched.append((packages, full))
+    def launch(self, packages: list[str], mode: str) -> None:
+        self.launched.append((packages, mode))
         if self.completes_upgrades:
-            run_upgrade(FAKE_APT_GET, packages, self.progress_path, full)
+            run_upgrade(FAKE_APT_GET, packages, self.progress_path, mode)
 
     def calls(self) -> list[str]:
         log = self.path / "calls.log"
@@ -127,15 +127,15 @@ def test_no_pending_upgrades_reports_equal_versions(host: Host) -> None:
 
 
 def test_scan_repeats_after_interval_and_not_before(host: Host) -> None:
-    agent = host.agent(scan_interval=0.05)
+    agent = host.agent(scan_interval=0.5)
     agent.step(timeout=0)
     agent.step(timeout=0)
-    assert host.calls() == ["-s -q upgrade"]
+    assert host.calls() == ["-s -q upgrade", "-s -q autoremove"]
 
-    agent.step(timeout=0.06)
+    agent.step(timeout=0.6)
     agent.step(timeout=0)
 
-    assert host.calls() == ["-s -q upgrade", "-s -q upgrade"]
+    assert host.calls() == ["-s -q upgrade", "-s -q autoremove"] * 2
 
 
 def test_scan_interval_zero_scans_once(host: Host) -> None:
@@ -144,7 +144,7 @@ def test_scan_interval_zero_scans_once(host: Host) -> None:
     agent.step(timeout=0)
     agent.step(timeout=0.02)
 
-    assert host.calls() == ["-s -q upgrade"]
+    assert host.calls() == ["-s -q upgrade", "-s -q autoremove"]
 
 
 def test_scan_refreshes_package_lists_when_configured(host: Host) -> None:
@@ -152,7 +152,7 @@ def test_scan_refreshes_package_lists_when_configured(host: Host) -> None:
 
     agent.step(timeout=0)
 
-    assert host.calls() == ["update -q", "-s -q upgrade"]
+    assert host.calls() == ["update -q", "-s -q upgrade", "-s -q autoremove"]
     assert [state["status"] for state in host.states()] == ["fetching", "idle"]
 
 
@@ -163,7 +163,7 @@ def test_fetch_refreshes_lists_and_rescans(host: Host) -> None:
 
     send(agent, {"action": "fetch"})
 
-    assert host.calls()[-2:] == ["update -q", "-s -q upgrade"]
+    assert host.calls()[-3:] == ["update -q", "-s -q upgrade", "-s -q autoremove"]
     assert host.states()[-1]["count"] == 1
     assert host.states()[-1]["status"] == "idle"
 
@@ -179,11 +179,11 @@ def test_upgrade_all_reports_rising_progress_and_clears_pending(
     started = host.states()[-1]
     agent.step(timeout=0)
 
-    assert host.launched == [([], False)]
+    assert host.launched == [([], "upgrade")]
     assert started["status"] == "upgrading"
     assert started["update"]["in_progress"] is True
     assert started["update"]["update_percentage"] == 0.0
-    upgrade_call = host.calls()[-2]
+    upgrade_call = host.calls()[-3]
     assert upgrade_call.endswith(" upgrade")
     assert "--force-confold" in upgrade_call
     final = host.states()[-1]
@@ -201,8 +201,8 @@ def test_upgrade_selected_packages_leaves_the_rest(host: Host) -> None:
     send(agent, {"action": "upgrade", "packages": ["bluez", "ffmpeg"]})
     agent.step(timeout=0)
 
-    assert host.launched == [(["bluez", "ffmpeg"], False)]
-    assert host.calls()[-2].endswith(" install --only-upgrade bluez ffmpeg")
+    assert host.launched == [(["bluez", "ffmpeg"], "upgrade")]
+    assert host.calls()[-3].endswith(" install --only-upgrade bluez ffmpeg")
     assert host.states()[-1]["packages"] == {"chromium": "1:156.0-1"}
 
 
@@ -217,13 +217,41 @@ def test_full_upgrade_also_installs_held_back_packages(
     send(agent, {"action": "full-upgrade"})
     agent.step(timeout=0)
 
-    assert host.launched == [([], True)]
-    assert host.calls()[-2].endswith(" full-upgrade")
-    assert "--force-confold" in host.calls()[-2]
+    assert host.launched == [([], "full-upgrade")]
+    assert host.calls()[-3].endswith(" full-upgrade")
+    assert "--force-confold" in host.calls()[-3]
     assert not (host.path / "held.json").exists()
     assert host.states()[-1]["count"] == 0
     assert host.states()[-1]["status"] == "idle"
     assert "Upgrade started: full upgrade" in caplog.messages
+
+
+def test_scan_reports_packages_no_longer_needed(host: Host) -> None:
+    (host.path / "autoremove.json").write_text(json.dumps(["libcamera0.7", "python3-prctl"]))
+    agent = host.agent()
+
+    agent.step(timeout=0)
+
+    assert host.states()[-1]["autoremove"] == ["libcamera0.7", "python3-prctl"]
+
+
+def test_autoremove_removes_unused_packages(
+    host: Host, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level("INFO")
+    (host.path / "autoremove.json").write_text(json.dumps(["python3-prctl"]))
+    agent = host.agent()
+    agent.step(timeout=0)
+
+    send(agent, {"action": "autoremove"})
+    agent.step(timeout=0)
+
+    assert host.launched == [([], "autoremove")]
+    assert host.calls()[-3].endswith(" autoremove")
+    assert host.states()[-1]["autoremove"] == []
+    assert host.states()[-1]["count"] == 3
+    assert host.states()[-1]["status"] == "idle"
+    assert caplog.messages[-2:] == ["Autoremove started: python3-prctl", "Autoremove finished"]
 
 
 def test_progress_is_published_while_the_upgrade_runs(host: Host) -> None:
@@ -312,6 +340,7 @@ def test_agent_started_during_an_upgrade_resumes_reporting(host: Host) -> None:
         {"action": "fetch", "packages": ["bluez"]},
         {"action": "full-upgrade", "packages": ["bluez"]},
         {"action": "full_upgrade"},
+        {"action": "autoremove", "packages": ["bluez"]},
     ],
 )
 def test_invalid_commands_are_rejected_without_calling_apt(host: Host, command: object) -> None:

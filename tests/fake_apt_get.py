@@ -10,6 +10,7 @@ STATE = Path(os.environ["FAKE_APT_STATE"])
 PENDING = STATE / "pending.json"
 CALLS = STATE / "calls.log"
 EXIT_CODE = STATE / "exit_code"
+AUTOREMOVE = STATE / "autoremove.json"
 
 
 def main() -> int:
@@ -21,6 +22,11 @@ def main() -> int:
         available = STATE / "available.json"
         if available.exists():
             PENDING.write_text(available.read_text())
+        return exit_code()
+    unused = json.loads(AUTOREMOVE.read_text()) if AUTOREMOVE.exists() else []
+    if "-s" in arguments and "autoremove" in arguments:
+        for name in unused:
+            print(f"Remv {name} [1.0]")
         return exit_code()
     if "-s" in arguments:
         for name, (old, new) in pending.items():
@@ -37,6 +43,13 @@ def main() -> int:
         if held.exists():
             pending |= json.loads(held.read_text())
             held.unlink()
+    if "autoremove" in arguments:
+        with os.fdopen(status_fd, "w") as status:
+            for index, name in enumerate(unused):
+                percent = 100 * index / len(unused)
+                status.write(f"pmstatus:{name}:{percent:.4f}:Removing {name} (arm64)\n")
+        AUTOREMOVE.write_text("[]")
+        return exit_code()
     selected = [name for name in pending if not names or name in names]
     code = exit_code()
     with os.fdopen(status_fd, "w") as status:

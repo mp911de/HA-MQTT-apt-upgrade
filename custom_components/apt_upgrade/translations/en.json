@@ -2,7 +2,20 @@
   "config": {
     "step": {
       "user": {
-        "description": "Adds an action that upgrades selected apt packages on hosts that run the apt-upgrade agent. There is nothing to configure."
+        "description": "Adds an action that upgrades selected apt packages, and a repair that removes packages no longer needed, on hosts that run the apt-upgrade agent. There is nothing to configure."
+      }
+    }
+  },
+  "issues": {
+    "autoremove": {
+      "title": "Unused packages on {host}",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Remove unused packages on {host}",
+            "description": "These {count} packages were installed as dependencies and are no longer needed:\n\n{packages}\n\nSubmit runs `apt-get autoremove` on {host}."
+          }
+        }
       }
     }
   },

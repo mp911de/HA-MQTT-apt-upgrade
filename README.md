@@ -18,7 +18,10 @@ A small agent runs on each host, for example a Raspberry Pi. It connects to your
 | Apply upgrades | config | Runs `apt-get upgrade`. |
 | Full upgrade | config | Runs `apt-get full-upgrade`. |
 
-The optional Home Assistant integration adds one action, `apt_upgrade.upgrade`, that upgrades selected packages on selected hosts.
+The optional Home Assistant integration adds:
+
+- The action `apt_upgrade.upgrade`, which upgrades selected packages on selected hosts.
+- A repair for each host with packages that are no longer needed. Fixing it runs `apt-get autoremove`.
 
 Apply upgrades and Install run `apt-get upgrade`, so they never remove packages and never install new ones. Upgrades that need either are held back and do not count as pending, for example a new kernel. Full upgrade also installs and removes packages to apply those. Changed configuration files are kept. It never reboots. When a package asks for a reboot, the status shows `reboot_required`.
 
@@ -70,7 +73,7 @@ refresh_package_lists = false
 3. Restart Home Assistant.
 4. Go to **Settings > Devices & services > Add integration** and select **APT Upgrade**.
 
-There are no fields to fill in. The update entity, sensors and buttons work without this integration.
+There are no fields to fill in. The update entity, sensors and buttons work without this integration. The integration needs MQTT to be set up.
 
 ## Usage
 
@@ -105,7 +108,7 @@ actions:
 | `homeassistant/device/apt_upgrade_<host>/config` | agent to Home Assistant | Discovery |
 | `apt-upgrade/<host>/availability` | agent to Home Assistant, retained | `online` or `offline` |
 | `apt-upgrade/<host>/state` | agent to Home Assistant, retained | JSON state |
-| `apt-upgrade/<host>/command` | Home Assistant to agent | `{"action": "fetch"}`, `{"action": "upgrade"}`, `{"action": "upgrade", "packages": ["name"]}`, `{"action": "full-upgrade"}` |
+| `apt-upgrade/<host>/command` | Home Assistant to agent | `{"action": "fetch"}`, `{"action": "upgrade"}`, `{"action": "upgrade", "packages": ["name"]}`, `{"action": "full-upgrade"}`, `{"action": "autoremove"}` |
 
 ## Security
 
